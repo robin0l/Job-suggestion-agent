@@ -1,0 +1,6 @@
+{
+  "name": "CareerRadar AI",
+  "description": "Personal AI-powered job discovery, compatibility scoring, recruiter intelligence, and application tracking platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
