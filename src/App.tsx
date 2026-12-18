@@ -1,11 +1,10 @@
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Briefcase,
   Building2,
   Clock,
   Compass,
   LayoutDashboard,
-  LogOut,
+  Loader2,
   Menu,
   MessageSquare,
   Radar,
@@ -15,22 +14,22 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type {
-  ApplicationRecord,
-  ApplicationStatus,
-  CandidateProfileData,
-  CompanyRecord,
-  JobMatchRecord,
-  JobRecord,
-  JobSourceRecord,
-  NotificationRecord,
-  RecruiterContactRecord,
-  ScanHistoryRecord,
-  SchedulerStatus,
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ApplicationRecord,
+  type ApplicationStatus,
+  type CandidateProfileData,
+  type CompanyRecord,
+  type DiscoveredJobPayload,
+  type JobMatchRecord,
+  type JobRecord,
+  type JobSourceRecord,
+  type NotificationRecord,
+  type RecruiterContactRecord,
+  type ScanHistoryRecord,
+  type SchedulerStatus,
 } from '../shared/types';
 import { ApplicationsView } from './components/ApplicationsView';
-import { AuthGate } from './components/AuthGate';
 import { CandidateProfileView } from './components/CandidateProfileView';
 import { CareerAssistantView } from './components/CareerAssistantView';
 import { CompanyExplorerView } from './components/CompanyExplorerView';
@@ -40,6 +39,8 @@ import { JobDetailModal } from './components/JobDetailModal';
 import { JobDiscoveryView } from './components/JobDiscoveryView';
 import { SettingsView } from './components/SettingsView';
 import {
+  type AnalyzeJobApiResponse,
+  analyzeJobsBatchWithGemini,
   analyzeJobWithGemini,
   dispatchNotificationWebhook,
   fetchDiscoveryStatus,
@@ -47,24 +48,23 @@ import {
   triggerDiscoveryScan,
 } from './lib/apiClient';
 import { formatDisplayDateTime } from './lib/dateUtils';
-import { auth, googleProvider } from './lib/firebase';
+import { buildDefaultJobSources } from './lib/defaultProfile';
 import {
-  type UserPreferencesDoc,
-  createNotificationInFirestore,
-  ensureUserAndProfileInitialized,
-  loadUserWorkspaceData,
-  logSearchHistory,
-  markNotificationRead,
-  recordScanHistoryAndSources,
-  removeApplicationRecord,
-  saveApplicationRecord,
-  saveCompanyAndRecruiterIntel,
-  saveDiscoveredJobsBatch,
-  saveJobMatchAnalysis,
-  updateCandidateProfileInFirestore,
-  updateMatchingWeightsInFirestore,
-  updateUserSettingsInFirestore,
-} from './lib/firestoreStore';
+  type LocalUserSettings,
+  isLocalStorageAvailable,
+  loadLocalApplications,
+  loadLocalMatches,
+  loadLocalProfile,
+  loadLocalSettings,
+  loadLocalShortlistedJobs,
+  makeCompanyId,
+  makeJobId,
+  saveLocalApplications,
+  saveLocalMatches,
+  saveLocalProfile,
+  saveLocalSettings,
+  saveLocalShortlistedJobs,
+} from './lib/localStore';
 
 type NavTabId =
   | 'dashboard'
@@ -89,20 +89,82 @@ const NAV_ITEMS: Array<{ id: NavTabId; label: string; icon: typeof LayoutDashboa
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 
-function CareerRadarWorkspace() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+const DEFAULT_BENGALURU_SCAN_ROLES = [
+  'Data Analyst',
+  'Senior Data Analyst',
+  'BI Analyst',
+  'Business Intelligence Analyst',
+  'SQL Analyst',
+  'Python Analyst',
+  'ETL Analyst',
+  'Product Data Analyst',
+  'Automotive Data Analyst',
+  'Analytics Consultant',
+];
 
-  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
-  const [userPrefs, setUserPrefs] = useState<UserPreferencesDoc | null>(null);
-  const [profile, setProfile] = useState<CandidateProfileData | null>(null);
-  const [jobs, setJobs] = useState<JobRecord[]>([]);
-  const [matches, setMatches] = useState<Record<string, JobMatchRecord>>({});
+function payloadToJobRecord(
+  payload: DiscoveredJobPayload,
+  existingMatch?: JobMatchRecord,
+  existingJob?: JobRecord,
+): JobRecord {
+  const id = existingJob?.id || makeJobId(payload.dedupKey);
+  const companyId = existingJob?.companyId || makeCompanyId(payload.companyName);
+  return {
+    id,
+    ownerId: 'local',
+    dedupKey: payload.dedupKey,
+    title: payload.title,
+    companyName: payload.companyName,
+    companyId,
+    location: payload.location,
+    workArrangement: payload.workArrangement,
+    experienceRequired: payload.experienceRequired,
+    requiredSkills: payload.requiredSkills,
+    preferredSkills: payload.preferredSkills,
+    responsibilities: payload.responsibilities,
+    employmentType: payload.employmentType,
+    description: payload.description,
+    salaryMinLpa: payload.salaryMinLpa,
+    salaryMaxLpa: payload.salaryMaxLpa,
+    salaryCurrency: payload.salaryCurrency,
+    salaryPeriod: payload.salaryPeriod,
+    salarySource: payload.salarySource,
+    salaryDisclosed: payload.salaryDisclosed,
+    postedAt: payload.postedAt,
+    postingDateStatus: payload.postingDateStatus,
+    discoveredAt: existingJob?.discoveredAt || payload.discoveredAt,
+    lastVerifiedAt: payload.lastVerifiedAt,
+    sourcePlatform: payload.sourcePlatform,
+    sourceUrl: payload.sourceUrl,
+    applyUrl: payload.applyUrl,
+    companyInfoSource: payload.companyInfoSource || payload.sourcePlatform,
+    listingStatus: payload.listingStatus,
+    matchScore: existingMatch?.overallScore ?? existingJob?.matchScore ?? 0,
+    priorityTier: existingMatch?.priorityCategory ?? existingJob?.priorityTier ?? 'Pending Analysis',
+  };
+}
+
+function buildInitialSources(): JobSourceRecord[] {
+  return buildDefaultJobSources('local').map((src, index) => ({
+    ...src,
+    id: `source_${index}_${src.connectorType}`,
+  }));
+}
+
+function CareerRadarWorkspace() {
+  const storageAvailable = useMemo(() => isLocalStorageAvailable(), []);
+  const [userSettings, setUserSettings] = useState<LocalUserSettings>(() => loadLocalSettings());
+  const [profile, setProfile] = useState<CandidateProfileData>(() => loadLocalProfile());
+  const [applications, setApplications] = useState<ApplicationRecord[]>(() => loadLocalApplications());
+  const [shortlistedJobs, setShortlistedJobs] = useState<Record<string, JobRecord>>(() =>
+    loadLocalShortlistedJobs(),
+  );
+  const [matches, setMatches] = useState<Record<string, JobMatchRecord>>(() => loadLocalMatches());
+
+  // Stateless session discoveries (held in React state during the session)
+  const [discoveredJobs, setDiscoveredJobs] = useState<JobRecord[]>([]);
   const [companies, setCompanies] = useState<Record<string, CompanyRecord>>({});
-  const [sources, setSources] = useState<JobSourceRecord[]>([]);
-  const [applications, setApplications] = useState<ApplicationRecord[]>([]);
+  const [sources, setSources] = useState<JobSourceRecord[]>(() => buildInitialSources());
   const [recruiters, setRecruiters] = useState<Record<string, RecruiterContactRecord>>({});
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [scans, setScans] = useState<ScanHistoryRecord[]>([]);
@@ -127,211 +189,301 @@ function CareerRadarWorkspace() {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-    });
-    return unsubscribe;
-  }, []);
+  const initialScanTriggeredRef = useRef(false);
+  const scanningLockRef = useRef(false);
 
-  const hydrateWorkspace = useCallback(async (currentUser: User) => {
-    setLoadingWorkspace(true);
-    setBannerError(null);
-    try {
-      const [{ userPrefs: prefs, profile: prof }, data] = await Promise.all([
-        ensureUserAndProfileInitialized(currentUser),
-        loadUserWorkspaceData(currentUser.uid),
-      ]);
-      setUserPrefs(prefs);
-      setProfile(prof);
-      setJobs(data.jobs);
-      setMatches(data.matches);
-      setCompanies(data.companies);
-      setSources(data.sources);
-      setApplications(data.applications);
-      setRecruiters(data.recruiters);
-      setNotifications(data.notifications);
-      setScans(data.scans);
+  // Merge session discoveries + locally retained shortlisted/tracked jobs
+  const jobs = useMemo(() => {
+    const byId = new Map<string, JobRecord>();
+    for (const savedJob of Object.values(shortlistedJobs)) {
+      const m = matches[savedJob.id];
+      byId.set(
+        savedJob.id,
+        m
+          ? {
+              ...savedJob,
+              matchScore: m.overallScore,
+              priorityTier: m.priorityCategory,
+            }
+          : savedJob,
+      );
+    }
+    for (const sessionJob of discoveredJobs) {
+      const m = matches[sessionJob.id];
+      byId.set(
+        sessionJob.id,
+        m
+          ? {
+              ...sessionJob,
+              matchScore: m.overallScore,
+              priorityTier: m.priorityCategory,
+            }
+          : sessionJob,
+      );
+    }
+    return Array.from(byId.values());
+  }, [discoveredJobs, shortlistedJobs, matches]);
 
-      // Fetch backend scheduler & any cached background discoveries
-      const statusRes = await fetchDiscoveryStatus();
-      setScheduler(statusRes.scheduler);
-      setIntegrations(statusRes.integrations);
+  const applyMatchResult = useCallback(
+    (jobId: string, result: AnalyzeJobApiResponse, jobMeta?: JobRecord) => {
+      const matchRecord: JobMatchRecord = {
+        id: jobId,
+        ownerId: 'local',
+        jobId,
+        ...result,
+      };
 
-      if (statusRes.cachedDiscovery.jobs.length > 0) {
-        const batchResult = await saveDiscoveredJobsBatch(
-          currentUser.uid,
-          statusRes.cachedDiscovery.jobs,
-          data.jobs,
-        );
-        if (batchResult.newJobsAdded > 0) {
-          const refreshed = await loadUserWorkspaceData(currentUser.uid);
-          setJobs(refreshed.jobs);
-          setCompanies(refreshed.companies);
-        }
+      setMatches((prev) => {
+        const next = { ...prev, [jobId]: matchRecord };
+        saveLocalMatches(next);
+        return next;
+      });
+
+      setDiscoveredJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId
+            ? {
+                ...j,
+                matchScore: result.overallScore,
+                priorityTier: result.priorityCategory,
+              }
+            : j,
+        ),
+      );
+
+      setShortlistedJobs((prev) => {
+        if (!prev[jobId]) return prev;
+        const next = {
+          ...prev,
+          [jobId]: {
+            ...prev[jobId],
+            matchScore: result.overallScore,
+            priorityTier: result.priorityCategory,
+          },
+        };
+        saveLocalShortlistedJobs(next);
+        return next;
+      });
+
+      if (result.overallScore >= 90 && jobMeta) {
+        setNotifications((prev) => {
+          if (prev.some((n) => n.jobId === jobId && n.type === 'excellent_match')) {
+            return prev;
+          }
+          const notif: NotificationRecord = {
+            id: `notif_${jobId}`,
+            ownerId: 'local',
+            title: `Excellent Match (${result.overallScore}%): ${jobMeta.title}`,
+            message: `${jobMeta.companyName} · ${jobMeta.location} (${jobMeta.sourcePlatform})`,
+            type: 'excellent_match',
+            jobId,
+            read: false,
+          };
+          return [notif, ...prev];
+        });
       }
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Failed to load workspace data.');
-    } finally {
-      setLoadingWorkspace(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (authReady && user) {
-      void hydrateWorkspace(user);
-    }
-  }, [authReady, user, hydrateWorkspace]);
-
-  const handleSignIn = async () => {
-    setIsSigningIn(true);
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    await signOut(auth);
-    setUserPrefs(null);
-    setProfile(null);
-    setJobs([]);
-  };
+    },
+    [],
+  );
 
   const handleAnalyzeSingleJob = useCallback(
     async (job: JobRecord) => {
-      if (!user || !profile) return;
       setAnalyzingJobId(job.id);
       setBannerError(null);
       try {
         const result = await analyzeJobWithGemini(job, profile);
-        const savedMatch = await saveJobMatchAnalysis(user.uid, job.id, result);
-
-        setMatches((prev) => ({ ...prev, [job.id]: savedMatch }));
-        setJobs((prev) =>
-          prev.map((j) =>
-            j.id === job.id
-              ? {
-                  ...j,
-                  matchScore: result.overallScore,
-                  priorityTier: result.priorityCategory,
-                }
-              : j,
-          ),
-        );
-
-        if (result.overallScore >= 90) {
-          const notif = await createNotificationInFirestore(user.uid, {
-            title: `Excellent Match (${result.overallScore}%): ${job.title}`,
-            message: `${job.companyName} · ${job.location} (${job.sourcePlatform})`,
-            type: 'excellent_match',
-            jobId: job.id,
-            read: false,
-          });
-          setNotifications((prev) => [notif, ...prev]);
-        }
+        applyMatchResult(job.id, result, job);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : 'AI analysis failed.');
       } finally {
         setAnalyzingJobId(null);
       }
     },
-    [user, profile],
+    [profile, applyMatchResult],
   );
 
   const handleBatchAnalyze = useCallback(
     async (targetJobs: JobRecord[]) => {
-      if (!user || !profile || targetJobs.length === 0) return;
+      if (targetJobs.length === 0) return;
       setIsBatchAnalyzing(true);
       setBannerError(null);
       try {
-        for (const job of targetJobs) {
-          await handleAnalyzeSingleJob(job);
+        const { results } = await analyzeJobsBatchWithGemini(targetJobs, profile);
+        const jobsById = new Map(targetJobs.map((j) => [j.id, j]));
+        for (const item of results) {
+          if (item.analysis) {
+            applyMatchResult(item.jobId, item.analysis, jobsById.get(item.jobId));
+          }
         }
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : 'Batch AI analysis failed.');
       } finally {
         setIsBatchAnalyzing(false);
       }
     },
-    [user, profile, handleAnalyzeSingleJob],
+    [profile, applyMatchResult],
   );
 
-  const handleScanNow = async () => {
-    if (!user || !profile || isScanning) return;
+  const handleScanNow = useCallback(async () => {
+    if (scanningLockRef.current) return;
+    scanningLockRef.current = true;
     setIsScanning(true);
     setBannerError(null);
     setBannerNotice(null);
 
     try {
+      const mergedRoles = Array.from(
+        new Set([...DEFAULT_BENGALURU_SCAN_ROLES, ...profile.careerInterests]),
+      ).slice(0, 12);
+
       const scanRes = await triggerDiscoveryScan({
-        roles: profile.careerInterests.slice(0, 8),
+        roles: mergedRoles,
         locations: ['Bengaluru', 'Bangalore', 'Remote India'],
-        keywords: profile.technicalSkills.slice(0, 10),
+        keywords: profile.technicalSkills.slice(0, 12),
         includeGroundedSearch: true,
       });
 
       setScheduler(scanRes.scheduler);
 
-      const batchRes = await saveDiscoveredJobsBatch(user.uid, scanRes.jobs, jobs);
-      const scanRecord = await recordScanHistoryAndSources(user.uid, {
+      // Update source coverage statuses directly from backend connector results
+      const nowIso = scanRes.completedAt || new Date().toISOString();
+      setSources(
+        scanRes.sourceResults.map((sr) => ({
+          id: sr.sourceId,
+          ownerId: 'local',
+          name: sr.sourceName,
+          connectorType: sr.connectorType,
+          status: sr.status,
+          coverageNote: sr.coverageNote,
+          jobsFoundCount: sr.jobsFound,
+          lastCheckedAt: nowIso,
+          lastError: sr.error,
+          enabled: sr.status !== 'unavailable',
+        })),
+      );
+
+      const nextJobs = scanRes.jobs.map((payload) => {
+        const id = makeJobId(payload.dedupKey);
+        return payloadToJobRecord(payload, matches[id]);
+      });
+
+      setDiscoveredJobs((prev) => {
+        const byDedup = new Map(prev.map((j) => [j.dedupKey, j]));
+        for (const item of nextJobs) {
+          const existing = byDedup.get(item.dedupKey);
+          byDedup.set(
+            item.dedupKey,
+            existing
+              ? {
+                  ...item,
+                  matchScore: existing.matchScore || item.matchScore,
+                  priorityTier:
+                    existing.priorityTier !== 'Pending Analysis'
+                      ? existing.priorityTier
+                      : item.priorityTier,
+                }
+              : item,
+          );
+        }
+        return Array.from(byDedup.values());
+      });
+
+      // Seed lightweight company entries from discovered jobs so Company Explorer is immediately useful
+      setCompanies((prev) => {
+        const next = { ...prev };
+        for (const job of nextJobs) {
+          if (!next[job.companyId]) {
+            next[job.companyId] = {
+              id: job.companyId,
+              ownerId: 'local',
+              name: job.companyName,
+              industry: '',
+              website: '',
+              linkedinUrl: `https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(job.companyName)}`,
+              careersUrl: job.sourceUrl,
+              bengaluruOffice: job.location,
+              companySize: '',
+              overview: '',
+              productsAndServices: '',
+              analyticsOperations: '',
+              verifiedSourceUrl: job.companyInfoSource || job.sourceUrl,
+            };
+          }
+        }
+        return next;
+      });
+
+      const scanRecord: ScanHistoryRecord = {
+        id: `scan_${Date.now()}`,
+        ownerId: 'local',
         triggerType: 'manual',
         status: scanRes.status,
         sourcesScanned: scanRes.sourceResults.length,
         jobsDiscovered: scanRes.jobs.length,
-        newJobsAdded: batchRes.newJobsAdded,
-        duplicatesSkipped: batchRes.duplicatesSkipped + scanRes.duplicatesRemovedWithinBatch,
+        newJobsAdded: nextJobs.length,
+        duplicatesSkipped: scanRes.duplicatesRemovedWithinBatch,
         errorSummary: scanRes.errorSummary,
         startedAt: scanRes.startedAt,
         completedAt: scanRes.completedAt,
-        sourceResults: scanRes.sourceResults,
-      });
-
-      const refreshed = await loadUserWorkspaceData(user.uid);
-      setJobs(refreshed.jobs);
-      setCompanies(refreshed.companies);
-      setSources(refreshed.sources);
+      };
       setScans((prev) => [scanRecord, ...prev]);
 
       setBannerNotice(
-        `Scan complete: ${batchRes.newJobsAdded} new listings added, ${batchRes.duplicatesSkipped} existing duplicates updated.`,
+        `Scan complete: ${nextJobs.length} live openings discovered across ${scanRes.sourceResults.filter((s) => s.status === 'active').length} active public sources.`,
       );
 
-      // Automatically score up to 4 newly added jobs so Morning Briefing is populated immediately
-      const newUnscored = refreshed.jobs
-        .filter((j) => j.priorityTier === 'Pending Analysis')
-        .slice(0, 4);
-      if (newUnscored.length > 0 && integrations?.geminiConfigured !== false) {
-        await handleBatchAnalyze(newUnscored);
-      }
-
-      if (userPrefs?.emailNotificationsEnabled && userPrefs.notificationEmail) {
-        const highMatches = refreshed.jobs.filter((j) => j.matchScore >= 90).slice(0, 5);
-        if (highMatches.length > 0) {
-          void dispatchNotificationWebhook({
-            recipientEmail: userPrefs.notificationEmail,
-            subject: 'CareerRadar AI — New Excellent Matches Discovered',
-            matches: highMatches.map((m) => ({
-              title: m.title,
-              companyName: m.companyName,
-              matchScore: m.matchScore,
-              sourceUrl: m.sourceUrl,
-            })),
-          }).catch(() => {});
-        }
+      // Automatically score newly discovered unscored jobs against candidate profile
+      const unscored = nextJobs.filter((j) => j.priorityTier === 'Pending Analysis').slice(0, 12);
+      if (unscored.length > 0 && integrations?.geminiConfigured !== false) {
+        setIsScanning(false);
+        scanningLockRef.current = false;
+        await handleBatchAnalyze(unscored);
+        return;
       }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Discovery scan failed.');
     } finally {
       setIsScanning(false);
+      scanningLockRef.current = false;
     }
-  };
+  }, [profile, matches, integrations, handleBatchAnalyze]);
+
+  // On initial app open: check backend integration status and immediately run fresh discovery scan
+  useEffect(() => {
+    if (initialScanTriggeredRef.current) return;
+    initialScanTriggeredRef.current = true;
+
+    void (async () => {
+      try {
+        const statusRes = await fetchDiscoveryStatus();
+        setScheduler(statusRes.scheduler);
+        setIntegrations(statusRes.integrations);
+        if (statusRes.cachedDiscovery.sourceResults.length > 0) {
+          const ts = statusRes.cachedDiscovery.lastScanAt || new Date().toISOString();
+          setSources(
+            statusRes.cachedDiscovery.sourceResults.map((sr) => ({
+              id: sr.sourceId,
+              ownerId: 'local',
+              name: sr.sourceName,
+              connectorType: sr.connectorType,
+              status: sr.status,
+              coverageNote: sr.coverageNote,
+              jobsFoundCount: sr.jobsFound,
+              lastCheckedAt: ts,
+              lastError: sr.error,
+              enabled: sr.status !== 'unavailable',
+            })),
+          );
+        }
+      } catch {
+        // ignore status pre-check errors; proceed directly to fresh scan
+      }
+
+      await handleScanNow();
+    })();
+  }, [handleScanNow]);
 
   const handleRefreshIntel = async (job: JobRecord) => {
-    if (!user) return;
     setRefreshingIntelJobId(job.id);
     setBannerError(null);
     try {
@@ -340,14 +492,39 @@ function CareerRadarWorkspace() {
         jobTitle: job.title,
         sourceUrl: job.sourceUrl,
       });
-      const saved = await saveCompanyAndRecruiterIntel(
-        user.uid,
-        job,
-        intel.company,
-        intel.recruiter,
-      );
-      setCompanies((prev) => ({ ...prev, [saved.company.id]: saved.company }));
-      setRecruiters((prev) => ({ ...prev, [job.id]: saved.recruiter }));
+
+      const companyRecord: CompanyRecord = {
+        id: job.companyId,
+        ownerId: 'local',
+        name: intel.company.name || job.companyName,
+        industry: intel.company.industry,
+        website: intel.company.website,
+        linkedinUrl: intel.company.linkedinUrl,
+        careersUrl: intel.company.careersUrl,
+        bengaluruOffice: intel.company.bengaluruOffice,
+        companySize: intel.company.companySize,
+        overview: intel.company.overview,
+        productsAndServices: intel.company.productsAndServices,
+        analyticsOperations: intel.company.analyticsOperations,
+        verifiedSourceUrl: intel.company.verifiedSourceUrl || job.sourceUrl,
+      };
+
+      const recruiterRecord: RecruiterContactRecord = {
+        id: job.id,
+        ownerId: 'local',
+        companyName: job.companyName,
+        jobId: job.id,
+        recruiterName: intel.recruiter.recruiterName,
+        designation: intel.recruiter.designation,
+        linkedinUrl: intel.recruiter.linkedinUrl,
+        publicEmail: intel.recruiter.publicEmail,
+        sourceUrl: intel.recruiter.sourceUrl || job.sourceUrl,
+        verificationStatus: intel.recruiter.verificationStatus,
+        notes: intel.recruiter.notes,
+      };
+
+      setCompanies((prev) => ({ ...prev, [companyRecord.id]: companyRecord }));
+      setRecruiters((prev) => ({ ...prev, [job.id]: recruiterRecord }));
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Company intelligence lookup failed.');
     } finally {
@@ -360,19 +537,48 @@ function CareerRadarWorkspace() {
     status: ApplicationStatus,
     updates?: Partial<ApplicationRecord>,
   ) => {
-    if (!user) return;
-    const saved = await saveApplicationRecord(user.uid, job, status, updates);
+    const existing = applications.find((a) => a.jobId === job.id);
+    const nowLabel = new Date().toLocaleDateString('en-IN');
+    const historyEntry = `${nowLabel}: Status set to ${status}`;
+    const nextRecord: ApplicationRecord = {
+      id: existing?.id || `app_${job.id}`,
+      ownerId: 'local',
+      jobId: job.id,
+      jobTitle: job.title,
+      companyName: job.companyName,
+      sourceUrl: job.sourceUrl,
+      status,
+      appliedDate: updates?.appliedDate ?? existing?.appliedDate ?? '',
+      interviewDate: updates?.interviewDate ?? existing?.interviewDate ?? '',
+      followUpDate: updates?.followUpDate ?? existing?.followUpDate ?? '',
+      salaryDiscussion: updates?.salaryDiscussion ?? existing?.salaryDiscussion ?? '',
+      recruiterName: updates?.recruiterName ?? existing?.recruiterName ?? '',
+      recruiterContact: updates?.recruiterContact ?? existing?.recruiterContact ?? '',
+      notes: updates?.notes ?? existing?.notes ?? '',
+      history: existing
+        ? existing.status === status
+          ? existing.history
+          : [historyEntry, ...existing.history]
+        : [historyEntry],
+    };
+
     setApplications((prev) => {
-      const exists = prev.some((a) => a.id === saved.id);
-      if (exists) {
-        return prev.map((a) => (a.id === saved.id ? saved : a));
-      }
-      return [saved, ...prev];
+      const next = prev.some((a) => a.id === nextRecord.id)
+        ? prev.map((a) => (a.id === nextRecord.id ? nextRecord : a))
+        : [nextRecord, ...prev];
+      saveLocalApplications(next);
+      return next;
+    });
+
+    // Retain shortlisted/tracked job record locally so My Applications remains complete across reloads
+    setShortlistedJobs((prev) => {
+      const next = { ...prev, [job.id]: job };
+      saveLocalShortlistedJobs(next);
+      return next;
     });
   };
 
   const handleQuickTrack = async (job: JobRecord) => {
-    if (!user) return;
     const existing = applications.find((a) => a.jobId === job.id);
     if (existing) {
       setSelectedJobId(job.id);
@@ -392,41 +598,63 @@ function CareerRadarWorkspace() {
   };
 
   const handleDeleteApplication = async (appId: string) => {
-    await removeApplicationRecord(appId);
-    setApplications((prev) => prev.filter((a) => a.id !== appId));
+    const removed = applications.find((a) => a.id === appId);
+    setApplications((prev) => {
+      const next = prev.filter((a) => a.id !== appId);
+      saveLocalApplications(next);
+      return next;
+    });
+    if (removed) {
+      setShortlistedJobs((prev) => {
+        if (!prev[removed.jobId]) return prev;
+        const next = { ...prev };
+        delete next[removed.jobId];
+        saveLocalShortlistedJobs(next);
+        return next;
+      });
+    }
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (user && searchQuery.trim()) {
-      void logSearchHistory(user.uid, searchQuery, `tab:${activeTab}`, jobs.length);
-      if (activeTab === 'dashboard') {
-        setActiveTab('latest');
-      }
+    if (searchQuery.trim() && activeTab === 'dashboard') {
+      setActiveTab('latest');
     }
   };
+
+  const handleTestWebhook = () => {
+    if (!userSettings.emailNotificationsEnabled || !userSettings.notificationEmail) return;
+    const highMatches = jobs.filter((j) => j.matchScore >= 90).slice(0, 5);
+    if (highMatches.length > 0) {
+      void dispatchNotificationWebhook({
+        recipientEmail: userSettings.notificationEmail,
+        subject: 'CareerRadar AI — New Excellent Matches Discovered',
+        matches: highMatches.map((m) => ({
+          title: m.title,
+          companyName: m.companyName,
+          matchScore: m.matchScore,
+          sourceUrl: m.sourceUrl,
+        })),
+      }).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (notifications.some((n) => !n.read && n.type === 'excellent_match')) {
+      handleTestWebhook();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifications.length]);
 
   const selectedJob = useMemo(
     () => jobs.find((j) => j.id === selectedJobId) || null,
     [jobs, selectedJobId],
   );
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#0B1324] flex items-center justify-center text-sm text-slate-300">
-        Initializing CareerRadar AI...
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <AuthGate onSignIn={handleSignIn} isSigningIn={isSigningIn} error={authError} />;
-  }
-
   const lastScanDisplay = formatDisplayDateTime(
     scheduler?.lastScanAt || scans[0]?.completedAt || null,
   );
-  const nextScanDisplay = formatDisplayDateTime(scheduler?.nextScheduledScanAt || null);
+  const busyScan = isScanning || isBatchAnalyzing;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -437,7 +665,7 @@ function CareerRadarWorkspace() {
             CareerRadar AI
           </div>
           <div className="text-xs text-slate-400 mt-0.5 truncate">
-            {profile?.location || 'Bengaluru, India'}
+            {profile.location || 'Bengaluru, India'}
           </div>
         </div>
 
@@ -463,19 +691,14 @@ function CareerRadarWorkspace() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800/80 space-y-3 text-xs">
-          <div className="text-slate-400 space-y-0.5">
-            <div className="truncate text-slate-200 font-medium">{user.displayName || user.email}</div>
-            <div className="truncate">{user.email}</div>
+        <div className="p-4 border-t border-slate-800/80 space-y-1 text-xs text-slate-400">
+          <div className="truncate text-slate-200 font-medium">{profile.fullName}</div>
+          <div className="truncate">
+            Target: ₹{profile.targetCtcMinLpa}–{profile.targetCtcMaxLpa} LPA · {profile.experienceYears} yrs
           </div>
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign out</span>
-          </button>
+          <div className="text-[11px] text-slate-500">
+            {storageAvailable ? 'Saved in browser storage' : 'Session-only mode'}
+          </div>
         </div>
       </aside>
 
@@ -519,15 +742,11 @@ function CareerRadarWorkspace() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 bg-slate-800 rounded-lg"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign out</span>
-              </button>
+            <div className="p-4 border-t border-slate-800 text-xs text-slate-400">
+              <div className="truncate text-slate-200 font-medium">{profile.fullName}</div>
+              <div className="text-[11px] text-slate-500">
+                {storageAvailable ? 'Saved in browser storage' : 'Session-only mode'}
+              </div>
             </div>
           </aside>
         </div>
@@ -562,16 +781,26 @@ function CareerRadarWorkspace() {
           <div className="flex items-center gap-4 shrink-0">
             <div className="hidden md:block text-right text-xs text-slate-500">
               <div>Last scan: {lastScanDisplay}</div>
-              <div>Next scheduled: {nextScanDisplay}</div>
+              <div>{jobs.length} openings in session</div>
             </div>
             <button
               type="button"
               onClick={() => void handleScanNow()}
-              disabled={isScanning}
+              disabled={busyScan}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B1324] hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Radar className="w-4 h-4 text-teal-400" />
-              <span>{isScanning ? 'Scanning...' : 'Scan for New Jobs'}</span>
+              {busyScan ? (
+                <Loader2 className="w-4 h-4 text-teal-400 animate-spin" />
+              ) : (
+                <Radar className="w-4 h-4 text-teal-400" />
+              )}
+              <span>
+                {isScanning
+                  ? 'Scanning...'
+                  : isBatchAnalyzing
+                    ? 'Analyzing...'
+                    : "SCAN TODAY'S JOBS"}
+              </span>
             </button>
           </div>
         </header>
@@ -606,117 +835,104 @@ function CareerRadarWorkspace() {
 
         {/* Page Viewport */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6">
-          {loadingWorkspace || !profile || !userPrefs ? (
-            <div className="space-y-4">
-              <div className="h-32 bg-white border border-slate-200 rounded-xl animate-pulse" />
-              <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse"
-                  />
-                ))}
-              </div>
-            </div>
-          ) : (
-            <>
-              {activeTab === 'dashboard' && (
-                <DashboardView
-                  jobs={jobs}
-                  applications={applications}
-                  notifications={notifications}
-                  isScanning={isScanning}
-                  onScanNow={() => void handleScanNow()}
-                  onViewJob={(job) => setSelectedJobId(job.id)}
-                  onAnalyzeJob={(job) => void handleAnalyzeSingleJob(job)}
-                  onQuickTrack={(job) => void handleQuickTrack(job)}
-                  onNavigate={(tab) => setActiveTab(tab as NavTabId)}
-                  onMarkNotifRead={(id) => {
-                    void markNotificationRead(id);
-                    setNotifications((prev) =>
-                      prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
-                    );
-                  }}
-                  analyzingJobId={analyzingJobId}
-                />
-              )}
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              jobs={jobs}
+              applications={applications}
+              notifications={notifications}
+              sources={sources}
+              isScanning={isScanning}
+              isBatchAnalyzing={isBatchAnalyzing}
+              onScanNow={() => void handleScanNow()}
+              onViewJob={(job) => setSelectedJobId(job.id)}
+              onAnalyzeJob={(job) => void handleAnalyzeSingleJob(job)}
+              onQuickTrack={(job) => void handleQuickTrack(job)}
+              onNavigate={(tab) => setActiveTab(tab as NavTabId)}
+              onMarkNotifRead={(id) => {
+                setNotifications((prev) =>
+                  prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
+                );
+              }}
+              analyzingJobId={analyzingJobId}
+            />
+          )}
 
-              {(activeTab === 'today' || activeTab === 'latest' || activeTab === 'recommended') && (
-                <JobDiscoveryView
-                  mode={activeTab}
-                  jobs={jobs}
-                  applications={applications}
-                  searchQuery={searchQuery}
-                  onViewJob={(job) => setSelectedJobId(job.id)}
-                  onAnalyzeJob={(job) => void handleAnalyzeSingleJob(job)}
-                  onBatchAnalyze={handleBatchAnalyze}
-                  onQuickTrack={(job) => void handleQuickTrack(job)}
-                  onScanNow={() => void handleScanNow()}
-                  analyzingJobId={analyzingJobId}
-                  isBatchAnalyzing={isBatchAnalyzing}
-                  isScanning={isScanning}
-                />
-              )}
+          {(activeTab === 'today' || activeTab === 'latest' || activeTab === 'recommended') && (
+            <JobDiscoveryView
+              mode={activeTab}
+              jobs={jobs}
+              applications={applications}
+              searchQuery={searchQuery}
+              onViewJob={(job) => setSelectedJobId(job.id)}
+              onAnalyzeJob={(job) => void handleAnalyzeSingleJob(job)}
+              onBatchAnalyze={handleBatchAnalyze}
+              onQuickTrack={(job) => void handleQuickTrack(job)}
+              onScanNow={() => void handleScanNow()}
+              analyzingJobId={analyzingJobId}
+              isBatchAnalyzing={isBatchAnalyzing}
+              isScanning={isScanning}
+            />
+          )}
 
-              {activeTab === 'companies' && (
-                <CompanyExplorerView
-                  companies={companies}
-                  jobs={jobs}
-                  onRefreshIntel={handleRefreshIntel}
-                  onViewJob={(job) => setSelectedJobId(job.id)}
-                  refreshingJobId={refreshingIntelJobId}
-                />
-              )}
+          {activeTab === 'companies' && (
+            <CompanyExplorerView
+              companies={companies}
+              jobs={jobs}
+              onRefreshIntel={handleRefreshIntel}
+              onViewJob={(job) => setSelectedJobId(job.id)}
+              refreshingJobId={refreshingIntelJobId}
+            />
+          )}
 
-              {activeTab === 'applications' && (
-                <ApplicationsView
-                  applications={applications}
-                  jobs={jobs}
-                  onUpdateStatus={handleUpdateApplicationStatus}
-                  onDeleteApplication={handleDeleteApplication}
-                  onOpenJobById={(jobId) => setSelectedJobId(jobId)}
-                />
-              )}
+          {activeTab === 'applications' && (
+            <ApplicationsView
+              applications={applications}
+              jobs={jobs}
+              onUpdateStatus={handleUpdateApplicationStatus}
+              onDeleteApplication={handleDeleteApplication}
+              onOpenJobById={(jobId) => setSelectedJobId(jobId)}
+            />
+          )}
 
-              {activeTab === 'assistant' && (
-                <CareerAssistantView
-                  profile={profile}
-                  jobs={jobs}
-                  applications={applications}
-                />
-              )}
+          {activeTab === 'assistant' && (
+            <CareerAssistantView
+              profile={profile}
+              jobs={jobs}
+              applications={applications}
+            />
+          )}
 
-              {activeTab === 'profile' && (
-                <CandidateProfileView
-                  profile={profile}
-                  onSaveProfile={async (updated) => {
-                    await updateCandidateProfileInFirestore(user.uid, updated);
-                    setProfile(updated);
-                  }}
-                  onSaveWeights={async (weights) => {
-                    await updateMatchingWeightsInFirestore(user.uid, weights);
-                    setProfile((prev) => (prev ? { ...prev, matchingWeights: weights } : prev));
-                  }}
-                />
-              )}
+          {activeTab === 'profile' && (
+            <CandidateProfileView
+              profile={profile}
+              onSaveProfile={async (updated) => {
+                setProfile(updated);
+                saveLocalProfile(updated);
+              }}
+              onSaveWeights={async (weights) => {
+                const updated = { ...profile, matchingWeights: weights };
+                setProfile(updated);
+                saveLocalProfile(updated);
+              }}
+            />
+          )}
 
-              {activeTab === 'settings' && (
-                <SettingsView
-                  userPrefs={userPrefs}
-                  sources={sources}
-                  scans={scans}
-                  jobs={jobs}
-                  scheduler={scheduler}
-                  integrations={integrations}
-                  onSaveSettings={async (settings) => {
-                    await updateUserSettingsInFirestore(user.uid, settings);
-                    setUserPrefs((prev) => (prev ? { ...prev, ...settings } : prev));
-                  }}
-                  onScanNow={() => void handleScanNow()}
-                  isScanning={isScanning}
-                />
-              )}
-            </>
+          {activeTab === 'settings' && (
+            <SettingsView
+              userSettings={userSettings}
+              sources={sources}
+              scans={scans}
+              jobs={jobs}
+              scheduler={scheduler}
+              integrations={integrations}
+              onSaveSettings={(settings) => {
+                setUserSettings(settings);
+                saveLocalSettings(settings);
+              }}
+              onScanNow={() => void handleScanNow()}
+              isScanning={isScanning}
+              storageAvailable={storageAvailable}
+            />
           )}
         </main>
       </div>

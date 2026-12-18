@@ -54,7 +54,7 @@ export function CandidateProfileView({
       };
       setDraft(next);
       await onSaveProfile(next);
-      setFeedback('Candidate profile saved to Firestore.');
+      setFeedback('Candidate profile saved locally.');
     } finally {
       setSavingProfile(false);
     }

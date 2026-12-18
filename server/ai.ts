@@ -5,7 +5,7 @@ import type {
   JobRecord,
   PriorityTier,
 } from '../shared/types.ts';
-import { getGeminiClient } from './geminiClient.ts';
+import { createInteractionWithFallback } from './geminiClient.ts';
 
 export interface AnalyzedJobResult {
   overallScore: number;
@@ -73,8 +73,6 @@ export async function analyzeJobAgainstProfile(
   >,
   profile: CandidateProfileData,
 ): Promise<AnalyzedJobResult> {
-  const ai = getGeminiClient();
-
   const salaryText = job.salaryDisclosed
     ? `₹${job.salaryMinLpa ?? '?'}–${job.salaryMaxLpa ?? '?'} LPA`
     : 'Not disclosed';
@@ -113,13 +111,12 @@ Score each of the 6 criteria from 0 to 100 independently:
 5. experienceLevel (fit for ~${profile.experienceYears} years experience)
 6. locationCompensation (Bengaluru/India-Remote fit and ₹${profile.targetCtcMinLpa}–${profile.targetCtcMaxLpa} LPA suitability; give neutral 65 if salary is undisclosed and location fits)`;
 
-  const interaction = await ai.interactions.create({
+  const interaction = await createInteractionWithFallback({
     model: 'gemini-4-hydrogen',
     input: prompt,
     system_instruction:
       'You are an objective senior technical career analyst. Score rigorously without inflation. Keep explanations concise, concrete, and grounded strictly in the candidate profile and job description.',
     store: false,
-    generation_config: { thinking_level: 'low' },
     response_format: {
       type: 'text',
       mime_type: 'application/json',
@@ -219,8 +216,6 @@ export async function runCareerAssistant(
   jobs: JobRecord[],
   applications: ApplicationRecord[],
 ): Promise<string> {
-  const ai = getGeminiClient();
-
   const compactJobs = jobs.slice(0, 45).map((j) => ({
     id: j.id,
     title: j.title,
@@ -284,7 +279,7 @@ ${JSON.stringify(compactApps)}`;
     .map((m) => `${m.role === 'user' ? 'Candidate' : 'Assistant'}: ${m.content}`)
     .join('\n\n');
 
-  const interaction = await ai.interactions.create({
+  const interaction = await createInteractionWithFallback({
     model: 'gemini-4-hydrogen',
     input: conversationTranscript,
     system_instruction: systemInstruction,

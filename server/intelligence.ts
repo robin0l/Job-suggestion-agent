@@ -1,5 +1,5 @@
 import { buildLinkedInSearchLinks } from '../shared/types.ts';
-import { getGeminiClient } from './geminiClient.ts';
+import { createInteractionWithFallback } from './geminiClient.ts';
 
 export interface CompanyAndRecruiterIntelligence {
   company: {
@@ -35,7 +35,6 @@ export async function lookupCompanyAndRecruiterIntelligence(
   jobTitle: string,
   sourceUrl: string,
 ): Promise<CompanyAndRecruiterIntelligence> {
-  const ai = getGeminiClient();
   const searchLinks = buildLinkedInSearchLinks(companyName, jobTitle);
 
   const prompt = `Research public information about the company "${companyName}" (especially its Bengaluru / India presence, official website, LinkedIn company page, careers page, industry, company size, products/services, and data/analytics operations) and check if any official public recruiter or hiring manager is explicitly associated with the job "${jobTitle}" (${sourceUrl}).
@@ -45,7 +44,7 @@ STRICT ANTI-FABRICATION RULES:
 2. Only include recruiterName / recruiter linkedinUrl / publicEmail if explicitly present in verified public search results or the official job posting. Otherwise leave them as "" (empty string) and explain in notes that direct recruiter details were not publicly disclosed.
 3. Only include URLs (website, linkedinUrl, careersUrl, verifiedSourceUrl) that come from real search results or official company domains.`;
 
-  const interaction = await ai.interactions.create({
+  const interaction = await createInteractionWithFallback({
     model: 'gemini-4-hydrogen',
     input: prompt,
     tools: [{ type: 'google_search' }],

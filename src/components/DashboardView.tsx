@@ -7,14 +7,16 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Bell, CalendarClock, Radar, Sparkles } from 'lucide-react';
+import { Bell, CalendarClock, Loader2, Radar, Sparkles } from 'lucide-react';
 import type {
   ApplicationRecord,
   JobRecord,
+  JobSourceRecord,
   NotificationRecord,
 } from '../../shared/types';
 import {
   formatDisplayDate,
+  formatDisplayDateTime,
   isDiscoveredToday,
   isWithinLast7Days,
   matchesFreshnessFilter,
@@ -25,7 +27,9 @@ interface DashboardViewProps {
   jobs: JobRecord[];
   applications: ApplicationRecord[];
   notifications: NotificationRecord[];
+  sources?: JobSourceRecord[];
   isScanning: boolean;
+  isBatchAnalyzing?: boolean;
   onScanNow: () => void;
   onViewJob: (job: JobRecord) => void;
   onAnalyzeJob: (job: JobRecord) => void;
@@ -39,7 +43,9 @@ export function DashboardView({
   jobs,
   applications,
   notifications,
+  sources = [],
   isScanning,
+  isBatchAnalyzing = false,
   onScanNow,
   onViewJob,
   onAnalyzeJob,
@@ -128,6 +134,7 @@ export function DashboardView({
   ];
 
   const unreadNotifs = notifications.filter((n) => !n.read).slice(0, 3);
+  const busyScan = isScanning || isBatchAnalyzing;
 
   return (
     <div className="space-y-8">
@@ -138,10 +145,10 @@ export function DashboardView({
             Daily Morning Briefing · {formatDisplayDate(new Date().toISOString())}
           </div>
           <h1 className="font-display text-2xl lg:text-3xl font-bold text-balance">
-            Good Morning! Here are your best opportunities today.
+            Good Morning! Let&apos;s find your next opportunity.
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed">
-            <span className="font-mono-num text-white font-semibold">{discoveredToday.length}</span> newly discovered roles today ·{' '}
+            <span className="font-mono-num text-white font-semibold">{discoveredToday.length}</span> discovered this session ·{' '}
             <span className="font-mono-num text-white font-semibold">{postedToday.length}</span> verified posted today ·{' '}
             <span className="font-mono-num text-white font-semibold">{highPriority.length}</span> high-priority matches ·{' '}
             <span className="font-mono-num text-white font-semibold">{dueFollowUps.length}</span> follow-ups due ·{' '}
@@ -153,11 +160,17 @@ export function DashboardView({
           <button
             type="button"
             onClick={onScanNow}
-            disabled={isScanning}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0B1324] bg-teal-400 hover:bg-teal-300 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            disabled={busyScan}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0B1324] bg-teal-400 hover:bg-teal-300 disabled:opacity-70 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Radar className="w-4 h-4" />
-            <span>{isScanning ? 'Scanning Sources...' : 'Scan for New Jobs'}</span>
+            {busyScan ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radar className="w-4 h-4" />}
+            <span>
+              {isScanning
+                ? 'Scanning Sources...'
+                : isBatchAnalyzing
+                  ? 'Analyzing Matches...'
+                  : "SCAN TODAY'S JOBS"}
+            </span>
           </button>
           <button
             type="button"
@@ -169,6 +182,18 @@ export function DashboardView({
           </button>
         </div>
       </section>
+
+      {/* Live Scan / Analysis Progress Banner */}
+      {(isScanning || isBatchAnalyzing) && (
+        <section className="bg-teal-50 border border-teal-200 rounded-xl px-5 py-3.5 flex items-center gap-3 text-sm text-teal-950">
+          <Loader2 className="w-4 h-4 text-teal-700 animate-spin shrink-0" />
+          <span>
+            {isScanning
+              ? 'Searching Bengaluru Data Analyst, BI, SQL, Python, ETL, Product & Automotive openings across permitted public sources...'
+              : 'Analyzing discovered openings against your candidate profile and ranking relevance...'}
+          </span>
+        </section>
+      )}
 
       {/* Morning Alerts (Follow-ups, Upcoming Interviews, Excellent Matches) */}
       {(unreadNotifs.length > 0 || dueFollowUps.length > 0 || upcomingInterviews.length > 0) && (
@@ -227,7 +252,7 @@ export function DashboardView({
           { label: 'Discovered Today', value: discoveredToday.length, sub: 'Fresh scans' },
           { label: 'High Priority (80+)', value: highPriority.length, sub: 'Strong fit' },
           { label: 'New Last 7 Days', value: last7Days.length, sub: 'Recent window' },
-          { label: 'Shortlisted', value: shortlistedCount, sub: 'Saved to review' },
+          { label: 'Shortlisted', value: shortlistedCount, sub: 'Saved locally' },
           { label: 'Applied', value: submittedCount, sub: 'Active funnel' },
           { label: 'Interviews', value: interviewCount, sub: 'Scheduled / active' },
         ].map((kpi) => (
@@ -245,24 +270,26 @@ export function DashboardView({
       {jobs.length === 0 ? (
         <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
           <div className="mx-auto w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700">
-            <Radar className="w-6 h-6" />
+            {isScanning ? <Loader2 className="w-6 h-6 animate-spin text-teal-600" /> : <Radar className="w-6 h-6" />}
           </div>
           <div className="space-y-1.5 max-w-lg mx-auto">
             <h2 className="font-display text-lg font-bold text-slate-900">
-              No job listings stored in your workspace yet
+              {isScanning ? "Scanning Today's Bengaluru Opportunities..." : 'Ready to discover today’s openings'}
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Run your first live discovery scan to fetch verified openings from Greenhouse & Lever company career pages, Remotive, and grounded public job portal indexes for Bengaluru and India analytics roles.
+              {isScanning
+                ? 'Fetching live postings from official ATS career feeds, public APIs, and grounded web search for Bengaluru analytics roles.'
+                : "Click SCAN TODAY'S JOBS to fetch live Bengaluru openings across Data Analyst, BI, SQL, Python, ETL, Product & Automotive Analytics roles."}
             </p>
           </div>
           <button
             type="button"
             onClick={onScanNow}
-            disabled={isScanning}
+            disabled={busyScan}
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B1324] hover:bg-slate-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
           >
-            <Radar className="w-4 h-4 text-teal-400" />
-            <span>{isScanning ? 'Scanning Sources...' : 'Scan for New Jobs Now'}</span>
+            {busyScan ? <Loader2 className="w-4 h-4 animate-spin text-teal-400" /> : <Radar className="w-4 h-4 text-teal-400" />}
+            <span>{isScanning ? 'Scanning Sources...' : "SCAN TODAY'S JOBS"}</span>
           </button>
         </section>
       ) : (
@@ -431,6 +458,59 @@ export function DashboardView({
             </div>
           </section>
         </>
+      )}
+
+      {/* Source Status Overview */}
+      {sources.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Source Status & Transparency
+              </h2>
+              <p className="text-xs text-slate-500">
+                Public feeds run directly; sources requiring optional API keys are skipped and marked unavailable when unconfigured.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+            >
+              Source Details
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {sources.map((src) => (
+              <div
+                key={src.id}
+                className="border border-slate-200 rounded-lg p-3.5 space-y-1 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 truncate">{src.name}</span>
+                  <span
+                    className={`font-semibold capitalize shrink-0 ${
+                      src.status === 'active'
+                        ? 'text-teal-700'
+                        : src.status === 'unavailable'
+                          ? 'text-slate-500'
+                          : src.status === 'limited'
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                    }`}
+                  >
+                    {src.status}
+                  </span>
+                </div>
+                <p className="text-slate-600 line-clamp-2">{src.coverageNote}</p>
+                <div className="font-mono-num text-[11px] text-slate-400">
+                  {src.jobsFoundCount} found · Checked {formatDisplayDateTime(src.lastCheckedAt)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

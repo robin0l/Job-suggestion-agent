@@ -99,6 +99,7 @@ export interface JobRecord {
   sourcePlatform: string;
   sourceUrl: string;
   applyUrl: string;
+  companyInfoSource?: string;
   listingStatus: ListingStatus;
   matchScore: number;
   priorityTier: PriorityTier;
@@ -153,7 +154,7 @@ export interface JobSourceRecord {
   ownerId: string;
   name: string;
   connectorType: string;
-  status: 'active' | 'requires_config' | 'limited' | 'error';
+  status: 'active' | 'unavailable' | 'limited' | 'error';
   coverageNote: string;
   jobsFoundCount: number;
   lastCheckedAt: string;
@@ -242,6 +243,7 @@ export interface DiscoveredJobPayload {
   sourcePlatform: string;
   sourceUrl: string;
   applyUrl: string;
+  companyInfoSource?: string;
   listingStatus: ListingStatus;
 }
 
@@ -249,7 +251,7 @@ export interface SourceScanResult {
   sourceId: string;
   sourceName: string;
   connectorType: string;
-  status: 'active' | 'requires_config' | 'limited' | 'error';
+  status: 'active' | 'unavailable' | 'limited' | 'error';
   coverageNote: string;
   jobsFound: number;
   error: string;

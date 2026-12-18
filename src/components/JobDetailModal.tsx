@@ -90,7 +90,7 @@ export function JobDetailModal({
         recruiterName,
         recruiterContact,
       });
-      setSavedNotice('Application record saved to Firestore.');
+      setSavedNotice('Application details saved locally.');
     } finally {
       setSavingApp(false);
     }
@@ -294,15 +294,23 @@ export function JobDetailModal({
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span>Discovered: <strong className="text-slate-900">{formatDisplayDateTime(job.discoveredAt)}</strong></span>
                 <span aria-hidden="true" className="text-slate-300">·</span>
-                <span>Verified: <strong className="text-slate-900">{formatDisplayDateTime(job.lastVerifiedAt)}</strong></span>
-              </div>
-
-              {job.requiredSkills.length > 0 && (
-                <div className="text-xs text-slate-700">
-                  <span className="font-semibold text-slate-900">Required Skills: </span>
-                  {job.requiredSkills.join(' · ')}
+                <div>
+                  <strong className="text-slate-900">Verified:</strong> {formatDisplayDateTime(job.lastVerifiedAt)}
                 </div>
-              )}
+                {safeSourceUrl && (
+                  <div className="truncate">
+                    <strong className="text-slate-900">Original Posting URL:</strong>{' '}
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-700 hover:underline"
+                    >
+                      {safeSourceUrl}
+                    </a>
+                  </div>
+                )}
+              </div>
 
               <div className="text-sm text-slate-700 leading-relaxed whitespace-pre-line max-h-72 overflow-y-auto pr-2">
                 {job.description || 'Full job description not provided by source feed. Open the official posting link above to view the complete listing.'}
@@ -342,6 +350,10 @@ export function JobDetailModal({
                 <div><strong className="text-slate-900">Industry:</strong> {company?.industry || 'Not verified'}</div>
                 <div><strong className="text-slate-900">Bengaluru Office:</strong> {company?.bengaluruOffice || 'Run research to verify'}</div>
                 <div><strong className="text-slate-900">Company Size:</strong> {company?.companySize || 'Not disclosed'}</div>
+                <div>
+                  <strong className="text-slate-900">Company Info Source:</strong>{' '}
+                  {company?.verifiedSourceUrl || job.companyInfoSource || job.sourcePlatform}
+                </div>
               </div>
               <p className="text-sm text-slate-700 leading-relaxed">
                 {company?.overview || 'Click "Research Company & Recruiter" above to fetch verified public company overview and Bengaluru office intelligence.'}

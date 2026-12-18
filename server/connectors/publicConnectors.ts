@@ -1,5 +1,5 @@
 import type { DiscoveredJobPayload } from '../../shared/types.ts';
-import { getGeminiClient } from '../geminiClient.ts';
+import { createInteractionWithFallback } from '../geminiClient.ts';
 import {
   buildDedupKey,
   type ConnectorOutput,
@@ -14,7 +14,7 @@ import {
   stripHtml,
 } from './types.ts';
 
-async function fetchWithTimeout(url: string, timeoutMs = 5500): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -31,15 +31,15 @@ async function fetchWithTimeout(url: string, timeoutMs = 5500): Promise<Response
 }
 
 const GREENHOUSE_BOARDS = [
-  { token: 'razorpaysoftwareprivate', name: 'Razorpay' },
+  { token: 'glance', name: 'Glance' },
+  { token: 'inmobi', name: 'InMobi' },
+  { token: 'commerceiq', name: 'CommerceIQ' },
   { token: 'groww', name: 'Groww' },
-  { token: 'meesho', name: 'Meesho' },
+  { token: 'slice', name: 'Slice' },
+  { token: 'porter', name: 'Porter' },
   { token: 'browserstack', name: 'BrowserStack' },
   { token: 'chargebee', name: 'Chargebee' },
   { token: 'postman', name: 'Postman' },
-  { token: 'phonepe', name: 'PhonePe' },
-  { token: 'cred', name: 'CRED' },
-  { token: 'cars24', name: 'CARS24' },
 ];
 
 export const greenhouseConnector: JobConnector = {
@@ -107,6 +107,7 @@ export const greenhouseConnector: JobConnector = {
               sourcePlatform: 'Company Career Page (Greenhouse)',
               sourceUrl: item.absolute_url.slice(0, 1000),
               applyUrl: item.absolute_url.slice(0, 1000),
+              companyInfoSource: `Official Greenhouse Board (${board.name})`,
               listingStatus: 'live_verified',
             });
           }
@@ -132,12 +133,13 @@ export const greenhouseConnector: JobConnector = {
 };
 
 const LEVER_BOARDS = [
-  { slug: 'udaan', name: 'udaan' },
+  { slug: 'meesho', name: 'Meesho' },
+  { slug: 'cred', name: 'CRED' },
+  { slug: 'paytm', name: 'Paytm' },
+  { slug: 'zeta', name: 'Zeta' },
+  { slug: 'porter', name: 'Porter' },
   { slug: 'moengage', name: 'MoEngage' },
   { slug: 'acko', name: 'ACKO' },
-  { slug: 'zeta', name: 'Zeta' },
-  { slug: 'jupiter', name: 'Jupiter' },
-  { slug: 'fynd', name: 'Fynd' },
 ];
 
 export const leverConnector: JobConnector = {
@@ -206,6 +208,7 @@ export const leverConnector: JobConnector = {
               sourcePlatform: 'Company Career Page (Lever)',
               sourceUrl: sourceUrl.slice(0, 1000),
               applyUrl: (item.applyUrl || sourceUrl).slice(0, 1000),
+              companyInfoSource: `Official Lever Board (${board.name})`,
               listingStatus: 'live_verified',
             });
           }
@@ -302,6 +305,7 @@ export const remotiveConnector: JobConnector = {
           sourcePlatform: 'Remotive',
           sourceUrl: item.url.slice(0, 1000),
           applyUrl: item.url.slice(0, 1000),
+          companyInfoSource: 'Remotive Public Job Feed',
           listingStatus: 'live_verified',
         });
       }
@@ -313,7 +317,7 @@ export const remotiveConnector: JobConnector = {
           sourceName: 'Remotive Data Feed',
           connectorType: 'official_public_api',
           status: 'active',
-          coverageNote: 'Official Remotive public API filtered to Worldwide/India/APAC Data & Analytics roles.',
+          coverageNote: 'Official Remotive public API filtered to Worldwide/India/APAC Data & BI openings.',
           jobsFound: discovered.length,
           error: '',
         },
@@ -335,9 +339,106 @@ export const remotiveConnector: JobConnector = {
   },
 };
 
+export const arbeitnowConnector: JobConnector = {
+  id: 'src_arbeitnow',
+  name: 'Arbeitnow Public Job Board',
+  connectorType: 'official_public_api',
+  async discover(): Promise<ConnectorOutput> {
+    const nowIso = new Date().toISOString();
+    const discovered: DiscoveredJobPayload[] = [];
+    try {
+      const res = await fetchWithTimeout('https://www.arbeitnow.com/api/job-board-api', 6000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        data?: Array<{
+          title?: string;
+          company_name?: string;
+          location?: string;
+          remote?: boolean;
+          url?: string;
+          description?: string;
+          created_at?: number;
+          tags?: string[];
+        }>;
+      };
+
+      for (const item of json.data ?? []) {
+        const title = (item.title || '').trim();
+        const company = (item.company_name || '').trim();
+        const loc = (item.location || (item.remote ? 'Remote' : '')).trim();
+        const desc = stripHtml(item.description || '');
+        if (!title || !company || !item.url) continue;
+        if (!isAnalyticsRelevant(title, desc)) continue;
+        if (!item.remote && !isIndiaOrRemoteRelevant(loc, desc)) continue;
+
+        const postedAt =
+          typeof item.created_at === 'number'
+            ? new Date(item.created_at * 1000).toISOString()
+            : '';
+        const skills = Array.from(
+          new Set([...(item.tags || []).slice(0, 6), ...extractSkillsFromText(`${title} ${desc}`)]),
+        ).slice(0, 16);
+
+        discovered.push({
+          dedupKey: buildDedupKey(company, title),
+          title: title.slice(0, 220),
+          companyName: company.slice(0, 180),
+          location: (loc || 'Remote').slice(0, 160),
+          workArrangement: item.remote ? 'Remote' : inferWorkArrangement(loc, desc),
+          experienceRequired: extractExperienceFromText(desc),
+          requiredSkills: skills,
+          preferredSkills: [],
+          responsibilities: [],
+          employmentType: 'Full-time',
+          description: desc.slice(0, 14000),
+          salaryCurrency: 'INR',
+          salaryPeriod: 'Annual',
+          salarySource: 'Not disclosed',
+          salaryDisclosed: false,
+          postedAt,
+          postingDateStatus: postedAt ? 'verified' : 'unavailable',
+          discoveredAt: nowIso,
+          lastVerifiedAt: nowIso,
+          sourcePlatform: 'Arbeitnow',
+          sourceUrl: item.url.slice(0, 1000),
+          applyUrl: item.url.slice(0, 1000),
+          companyInfoSource: 'Arbeitnow Public Job Board',
+          listingStatus: 'live_verified',
+        });
+      }
+
+      return {
+        jobs: discovered,
+        sourceResult: {
+          sourceId: 'src_arbeitnow',
+          sourceName: 'Arbeitnow Public Job Board',
+          connectorType: 'official_public_api',
+          status: 'active',
+          coverageNote: 'Official Arbeitnow public JSON feed filtered to remote/India analytics openings.',
+          jobsFound: discovered.length,
+          error: '',
+        },
+      };
+    } catch (err) {
+      return {
+        jobs: [],
+        sourceResult: {
+          sourceId: 'src_arbeitnow',
+          sourceName: 'Arbeitnow Public Job Board',
+          connectorType: 'official_public_api',
+          status: 'error',
+          coverageNote: 'Official Arbeitnow public JSON feed.',
+          jobsFound: 0,
+          error: err instanceof Error ? err.message : 'Failed to fetch Arbeitnow feed',
+        },
+      };
+    }
+  },
+};
+
 export const googleCseConnector: JobConnector = {
   id: 'src_google_cse',
-  name: 'Google Programmable Search (Indian Portals)',
+  name: 'Google Programmable Search (Optional)',
   connectorType: 'configurable_search_api',
   async discover(query: DiscoveryQuery): Promise<ConnectorOutput> {
     const apiKey = process.env.GOOGLE_CSE_API_KEY;
@@ -349,11 +450,11 @@ export const googleCseConnector: JobConnector = {
         jobs: [],
         sourceResult: {
           sourceId: 'src_google_cse',
-          sourceName: 'Google Programmable Search (Indian Portals)',
+          sourceName: 'Google Programmable Search (Optional)',
           connectorType: 'configurable_search_api',
-          status: 'requires_config',
+          status: 'unavailable',
           coverageNote:
-            'Configure GOOGLE_CSE_API_KEY and GOOGLE_CSE_CX in Settings > Secrets to query LinkedIn Jobs, Naukri, Indeed India, Foundit, Wellfound, Instahyre, Cutshort, iimjobs, and Hirist directly.',
+            'Unavailable — optional GOOGLE_CSE_API_KEY / GOOGLE_CSE_CX not configured. Skipped cleanly without blocking discovery.',
           jobsFound: 0,
           error: '',
         },
@@ -407,6 +508,7 @@ export const googleCseConnector: JobConnector = {
           sourcePlatform: portal,
           sourceUrl: item.link.slice(0, 1000),
           applyUrl: item.link.slice(0, 1000),
+          companyInfoSource: `Google Programmable Search (${portal})`,
           listingStatus: 'live_verified',
         });
       }
@@ -415,7 +517,7 @@ export const googleCseConnector: JobConnector = {
         jobs: discovered,
         sourceResult: {
           sourceId: 'src_google_cse',
-          sourceName: 'Google Programmable Search (Indian Portals)',
+          sourceName: 'Google Programmable Search (Optional)',
           connectorType: 'configurable_search_api',
           status: 'active',
           coverageNote: 'Active Programmable Search across LinkedIn, Naukri, Indeed India, Foundit, Wellfound, Instahyre, Cutshort, iimjobs, Hirist.',
@@ -428,7 +530,7 @@ export const googleCseConnector: JobConnector = {
         jobs: [],
         sourceResult: {
           sourceId: 'src_google_cse',
-          sourceName: 'Google Programmable Search (Indian Portals)',
+          sourceName: 'Google Programmable Search (Optional)',
           connectorType: 'configurable_search_api',
           status: 'error',
           coverageNote: 'Programmable Search API call failed.',
@@ -442,7 +544,7 @@ export const googleCseConnector: JobConnector = {
 
 export const adzunaConnector: JobConnector = {
   id: 'src_adzuna',
-  name: 'Adzuna India Jobs API',
+  name: 'Adzuna India Jobs API (Optional)',
   connectorType: 'official_search_api',
   async discover(query: DiscoveryQuery): Promise<ConnectorOutput> {
     const appId = process.env.ADZUNA_APP_ID;
@@ -454,11 +556,11 @@ export const adzunaConnector: JobConnector = {
         jobs: [],
         sourceResult: {
           sourceId: 'src_adzuna',
-          sourceName: 'Adzuna India Jobs API',
+          sourceName: 'Adzuna India Jobs API (Optional)',
           connectorType: 'official_search_api',
-          status: 'requires_config',
+          status: 'unavailable',
           coverageNote:
-            'Configure ADZUNA_APP_ID and ADZUNA_APP_KEY in Settings > Secrets to pull official Adzuna India job board listings with disclosed salary metadata.',
+            'Unavailable — optional ADZUNA_APP_ID / ADZUNA_APP_KEY not configured. Skipped cleanly without blocking discovery.',
           jobsFound: 0,
           error: '',
         },
@@ -529,6 +631,7 @@ export const adzunaConnector: JobConnector = {
           sourcePlatform: 'Adzuna India',
           sourceUrl: urlStr.slice(0, 1000),
           applyUrl: urlStr.slice(0, 1000),
+          companyInfoSource: 'Adzuna India Listing Feed',
           listingStatus: 'live_verified',
         });
       }
@@ -537,7 +640,7 @@ export const adzunaConnector: JobConnector = {
         jobs: discovered,
         sourceResult: {
           sourceId: 'src_adzuna',
-          sourceName: 'Adzuna India Jobs API',
+          sourceName: 'Adzuna India Jobs API (Optional)',
           connectorType: 'official_search_api',
           status: 'active',
           coverageNote: 'Official Adzuna India API active for Bengaluru analytics roles.',
@@ -550,7 +653,7 @@ export const adzunaConnector: JobConnector = {
         jobs: [],
         sourceResult: {
           sourceId: 'src_adzuna',
-          sourceName: 'Adzuna India Jobs API',
+          sourceName: 'Adzuna India Jobs API (Optional)',
           connectorType: 'official_search_api',
           status: 'error',
           coverageNote: 'Official Adzuna India API.',
@@ -575,8 +678,8 @@ export const geminiGroundedPortalConnector: JobConnector = {
           sourceId: 'src_gemini_web_index',
           sourceName: 'Public Portal Web Index (LinkedIn, Naukri, Indeed, Wellfound, Instahyre)',
           connectorType: 'grounded_public_search',
-          status: 'requires_config',
-          coverageNote: 'Requires GEMINI_API_KEY for live Google Search grounding.',
+          status: 'unavailable',
+          coverageNote: 'Unavailable — GEMINI_API_KEY not configured on server.',
           jobsFound: 0,
           error: '',
         },
@@ -584,19 +687,18 @@ export const geminiGroundedPortalConnector: JobConnector = {
     }
 
     try {
-      const ai = getGeminiClient();
-      const targetRoles = query.roles.slice(0, 5).join(', ');
-      const prompt = `Search the live public web for real, currently open job postings in Bengaluru (Bangalore), India or India-Remote matching: ${targetRoles}.
-Prioritize public listings indexed on LinkedIn Jobs, Naukri, Indeed India, Foundit, Wellfound, Instahyre, Cutshort, iimjobs, Hirist, and official company career pages, especially in e-commerce, automotive data, business intelligence, marketing analytics, SQL/Python/Power BI, and data automation.
+      const targetRoles = query.roles.slice(0, 9).join(', ');
+      const prompt = `Search the live public web for real, currently open job postings in Bengaluru (Bangalore), India (and India-Remote) posted today or most recently matching: ${targetRoles}.
+Prioritize public listings indexed on LinkedIn Jobs, Naukri, Indeed India, Foundit, Wellfound, Instahyre, Cutshort, iimjobs, Hirist, and official company career pages, especially in e-commerce, automotive data, business intelligence, marketing analytics, SQL/Python/Power BI, ETL, and data automation.
 
 CRITICAL RULES:
 1. Only include real job listings found in your Google Search results right now.
 2. Every listing MUST include its real source URL from the search results. Do NOT invent or guess URLs.
 3. For postedAt: provide an ISO-8601 date string ONLY if the posting date or "X days ago" is explicitly visible in the search snippet/source; otherwise leave postedAt as "" so it is marked unavailable.
 4. For salary: NEVER invent CTC figures. Set salaryDisclosed to false unless a concrete salary/CTC range is explicitly stated in the search result.
-5. Return a JSON array of up to 10 verified jobs matching the schema.`;
+5. Return a JSON array of up to 12 verified jobs matching the schema.`;
 
-      const interaction = await ai.interactions.create({
+      const interaction = await createInteractionWithFallback({
         model: 'gemini-4-hydrogen',
         input: prompt,
         tools: [{ type: 'google_search' }],
@@ -682,7 +784,6 @@ CRITICAL RULES:
         const companyName = (item.companyName || '').trim();
         const sourceUrl = (item.sourceUrl || '').trim();
 
-        // Enforce real verified https URL (never accept placeholders or relative URLs)
         if (!title || !companyName || !sourceUrl.startsWith('https://')) continue;
 
         let validDate = '';
@@ -738,6 +839,7 @@ CRITICAL RULES:
           sourcePlatform: portalName,
           sourceUrl: sourceUrl.slice(0, 1000),
           applyUrl: sourceUrl.slice(0, 1000),
+          companyInfoSource: `Google Search Grounding (${portalName})`,
           listingStatus: groundedUrls.size > 0 ? 'live_verified' : 'previously_discovered',
         });
       }
@@ -750,22 +852,26 @@ CRITICAL RULES:
           connectorType: 'grounded_public_search',
           status: 'active',
           coverageNote:
-            'Compliant Google Search grounding over publicly indexed listings across LinkedIn Jobs, Naukri, Indeed India, Foundit, Wellfound, Instahyre, Cutshort, iimjobs, Hirist, and company career pages (no auth/CAPTCHA bypass).',
+            'Compliant Google Search grounding over publicly indexed listings across LinkedIn Jobs, Naukri, Indeed India, Foundit, Wellfound, Instahyre, Cutshort, iimjobs, Hirist, and company career pages.',
           jobsFound: discovered.length,
           error: '',
         },
       };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Grounded search failed';
+      const isQuota = msg.includes('429') || msg.includes('503') || msg.toLowerCase().includes('quota');
       return {
         jobs: [],
         sourceResult: {
           sourceId: 'src_gemini_web_index',
           sourceName: 'Public Portal Web Index (LinkedIn, Naukri, Indeed, Wellfound, Instahyre)',
           connectorType: 'grounded_public_search',
-          status: 'error',
-          coverageNote: 'Grounded public web search failed.',
+          status: isQuota ? 'limited' : 'error',
+          coverageNote: isQuota
+            ? 'Temporarily rate-limited on grounded web search quota; direct ATS & public feeds remain active.'
+            : 'Grounded public web search failed.',
           jobsFound: 0,
-          error: err instanceof Error ? err.message : 'Grounded search failed',
+          error: isQuota ? '' : msg,
         },
       };
     }
@@ -792,6 +898,7 @@ export const ALL_CONNECTORS: JobConnector[] = [
   greenhouseConnector,
   leverConnector,
   remotiveConnector,
+  arbeitnowConnector,
   googleCseConnector,
   adzunaConnector,
   geminiGroundedPortalConnector,

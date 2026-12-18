@@ -9,19 +9,10 @@ import type {
   SourceScanResult,
 } from '../../shared/types';
 import type { AssistantChatMessage } from '../../server/ai';
-import { auth } from './firebase';
 
-async function getAuthHeaders(): Promise<HeadersInit> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('You must be signed in to perform this action.');
-  }
-  const token = await user.getIdToken();
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-  };
-}
+const JSON_HEADERS: HeadersInit = {
+  'Content-Type': 'application/json',
+};
 
 async function handleApiResponse<T>(res: Response): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
@@ -58,8 +49,7 @@ export interface DiscoveryStatusApiResponse {
 }
 
 export async function fetchDiscoveryStatus(): Promise<DiscoveryStatusApiResponse> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/discovery/status', { headers });
+  const res = await fetch('/api/discovery/status');
   return handleApiResponse<DiscoveryStatusApiResponse>(res);
 }
 
@@ -69,10 +59,9 @@ export async function triggerDiscoveryScan(params: {
   keywords: string[];
   includeGroundedSearch: boolean;
 }): Promise<DiscoveryScanApiResponse> {
-  const headers = await getAuthHeaders();
   const res = await fetch('/api/discovery/scan', {
     method: 'POST',
-    headers,
+    headers: JSON_HEADERS,
     body: JSON.stringify(params),
   });
   return handleApiResponse<DiscoveryScanApiResponse>(res);
@@ -94,32 +83,57 @@ export interface AnalyzeJobApiResponse {
   analyzedAt: string;
 }
 
+function serializeJobForAnalysis(job: JobRecord) {
+  return {
+    id: job.id,
+    title: job.title,
+    companyName: job.companyName,
+    location: job.location,
+    workArrangement: job.workArrangement,
+    experienceRequired: job.experienceRequired,
+    requiredSkills: job.requiredSkills,
+    description: job.description,
+    salaryDisclosed: job.salaryDisclosed,
+    salaryMinLpa: job.salaryMinLpa,
+    salaryMaxLpa: job.salaryMaxLpa,
+    sourcePlatform: job.sourcePlatform,
+  };
+}
+
 export async function analyzeJobWithGemini(
   job: JobRecord,
   profile: CandidateProfileData,
 ): Promise<AnalyzeJobApiResponse> {
-  const headers = await getAuthHeaders();
   const res = await fetch('/api/ai/analyze-job', {
     method: 'POST',
-    headers,
+    headers: JSON_HEADERS,
     body: JSON.stringify({
-      job: {
-        title: job.title,
-        companyName: job.companyName,
-        location: job.location,
-        workArrangement: job.workArrangement,
-        experienceRequired: job.experienceRequired,
-        requiredSkills: job.requiredSkills,
-        description: job.description,
-        salaryDisclosed: job.salaryDisclosed,
-        salaryMinLpa: job.salaryMinLpa,
-        salaryMaxLpa: job.salaryMaxLpa,
-        sourcePlatform: job.sourcePlatform,
-      },
+      job: serializeJobForAnalysis(job),
       profile,
     }),
   });
   return handleApiResponse<AnalyzeJobApiResponse>(res);
+}
+
+export async function analyzeJobsBatchWithGemini(
+  jobs: JobRecord[],
+  profile: CandidateProfileData,
+): Promise<{
+  results: Array<{
+    jobId: string;
+    analysis?: AnalyzeJobApiResponse;
+    error?: string;
+  }>;
+}> {
+  const res = await fetch('/api/ai/analyze-batch', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      jobs: jobs.map(serializeJobForAnalysis),
+      profile,
+    }),
+  });
+  return handleApiResponse(res);
 }
 
 export async function queryCareerAssistant(params: {
@@ -128,10 +142,9 @@ export async function queryCareerAssistant(params: {
   jobs: JobRecord[];
   applications: ApplicationRecord[];
 }): Promise<{ reply: string }> {
-  const headers = await getAuthHeaders();
   const res = await fetch('/api/ai/assistant', {
     method: 'POST',
-    headers,
+    headers: JSON_HEADERS,
     body: JSON.stringify(params),
   });
   return handleApiResponse<{ reply: string }>(res);
@@ -168,10 +181,9 @@ export async function lookupCompanyRecruiterIntel(params: {
   jobTitle: string;
   sourceUrl: string;
 }): Promise<CompanyRecruiterIntelResponse> {
-  const headers = await getAuthHeaders();
   const res = await fetch('/api/intelligence/company-recruiter', {
     method: 'POST',
-    headers,
+    headers: JSON_HEADERS,
     body: JSON.stringify(params),
   });
   return handleApiResponse<CompanyRecruiterIntelResponse>(res);
@@ -187,10 +199,9 @@ export async function dispatchNotificationWebhook(params: {
     sourceUrl: string;
   }>;
 }): Promise<{ sent: boolean; reason?: string; error?: string }> {
-  const headers = await getAuthHeaders();
   const res = await fetch('/api/notifications/dispatch', {
     method: 'POST',
-    headers,
+    headers: JSON_HEADERS,
     body: JSON.stringify(params),
   });
   return handleApiResponse<{ sent: boolean; reason?: string; error?: string }>(res);

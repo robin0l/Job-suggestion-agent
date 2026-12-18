@@ -28,20 +28,6 @@ export class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
-      let friendly = this.state.message;
-      if (this.state.message.startsWith('{') && this.state.message.includes('operationType')) {
-        try {
-          const parsed = JSON.parse(this.state.message) as {
-            error?: string;
-            operationType?: string;
-            path?: string;
-          };
-          friendly = `Database access issue (${parsed.operationType || 'operation'} on ${parsed.path || 'record'}): ${parsed.error || 'Permission denied'}`;
-        } catch {
-          // keep original message
-        }
-      }
-
       return (
         <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -49,7 +35,9 @@ export class ErrorBoundary extends React.Component<
               <AlertTriangle className="w-5 h-5 shrink-0" />
               <h2 className="text-base font-semibold">Unable to display this view</h2>
             </div>
-            <p className="text-sm text-slate-600 leading-relaxed break-words">{friendly}</p>
+            <p className="text-sm text-slate-600 leading-relaxed break-words">
+              {this.state.message}
+            </p>
             <button
               type="button"
               onClick={() => window.location.reload()}

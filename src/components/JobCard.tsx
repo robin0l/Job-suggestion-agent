@@ -104,24 +104,40 @@ export function JobCard({
             {formatSalaryText(job)}
           </span>
           <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>Salary: {job.salarySource}</span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
           <span>Exp: {job.experienceRequired || 'Not specified'}</span>
           <span aria-hidden="true" className="text-slate-300">·</span>
           <span>{postingDisplay}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-          <span>{job.sourcePlatform}</span>
+          <span>Source: {job.sourcePlatform}</span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>Company info: {job.companyInfoSource || job.sourcePlatform}</span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>Verified {formatDisplayDate(job.lastVerifiedAt)}</span>
           <span aria-hidden="true" className="text-slate-300">·</span>
           <span>{getStatusLabel(job.listingStatus)}</span>
-          {job.requiredSkills.length > 0 && (
+          {safeSourceUrl && (
             <>
               <span aria-hidden="true" className="text-slate-300">·</span>
-              <span className="truncate max-w-full text-slate-600">
-                {job.requiredSkills.slice(0, 5).join(', ')}
-              </span>
+              <a
+                href={safeSourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-700 hover:underline truncate max-w-[200px]"
+              >
+                Original posting
+              </a>
             </>
           )}
         </div>
+        {job.requiredSkills.length > 0 && (
+          <div className="text-xs text-slate-600 truncate">
+            Skills: {job.requiredSkills.slice(0, 5).join(', ')}
+          </div>
+        )}
       </div>
 
       <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">

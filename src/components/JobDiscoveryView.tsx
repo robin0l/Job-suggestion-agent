@@ -45,6 +45,7 @@ export function JobDiscoveryView({
   const [freshness, setFreshness] = useState<FreshnessFilter>(
     mode === 'today' ? '24h' : 'all',
   );
+  const [locationFilter, setLocationFilter] = useState<'all' | 'bengaluru' | 'remote'>('all');
   const [arrangement, setArrangement] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
@@ -64,6 +65,13 @@ export function JobDiscoveryView({
     const q = searchQuery.trim().toLowerCase();
     const list = jobs.filter((job) => {
       if (!matchesFreshnessFilter(job, freshness)) return false;
+      if (locationFilter === 'bengaluru') {
+        const loc = job.location.toLowerCase();
+        if (!loc.includes('bengaluru') && !loc.includes('bangalore')) return false;
+      } else if (locationFilter === 'remote') {
+        const loc = `${job.location} ${job.workArrangement}`.toLowerCase();
+        if (!loc.includes('remote')) return false;
+      }
       if (arrangement !== 'all' && job.workArrangement !== arrangement) return false;
       if (sourceFilter !== 'all' && job.sourcePlatform !== sourceFilter) return false;
       if (onlyDisclosedSalary && !job.salaryDisclosed) return false;
@@ -88,7 +96,7 @@ export function JobDiscoveryView({
       const tB = new Date(b.postedAt || b.discoveredAt).getTime();
       return tB - tA;
     });
-  }, [jobs, freshness, arrangement, sourceFilter, onlyDisclosedSalary, priorityFilter, searchQuery, mode]);
+  }, [jobs, freshness, locationFilter, arrangement, sourceFilter, onlyDisclosedSalary, priorityFilter, searchQuery, mode]);
 
   const unscoredInView = filteredJobs.filter((j) => j.priorityTier === 'Pending Analysis');
 
@@ -140,7 +148,7 @@ export function JobDiscoveryView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0B1324] hover:bg-slate-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
           >
             <Radar className="w-3.5 h-3.5 text-teal-400" />
-            <span>{isScanning ? 'Scanning...' : 'Scan for New Jobs'}</span>
+            <span>{isScanning ? 'Scanning...' : "SCAN TODAY'S JOBS"}</span>
           </button>
         </div>
       </div>
@@ -169,6 +177,17 @@ export function JobDiscoveryView({
             <Filter className="w-3.5 h-3.5" />
             <span>Filters:</span>
           </span>
+
+          <select
+            value={locationFilter}
+            onChange={(e) => setLocationFilter(e.target.value as 'all' | 'bengaluru' | 'remote')}
+            aria-label="Filter by location"
+            className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-800"
+          >
+            <option value="all">All Locations (India / Remote)</option>
+            <option value="bengaluru">Bengaluru Only</option>
+            <option value="remote">Remote Openings</option>
+          </select>
 
           <select
             value={arrangement}
